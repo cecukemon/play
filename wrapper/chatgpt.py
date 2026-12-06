@@ -15,7 +15,7 @@ from io import BytesIO
 class ChatGPT:
     
     
-    def __init__(self, proxy: str=None, cookies: dict = None) -> Any:
+    def __init__(self, proxy: str=None, cookies: dict = None, ip_info: list = None) -> Any:
         self.session: requests.session.Session = requests.Session(impersonate="chrome133a")
         self.session.headers = Headers.DEFAULT
         self.data: dict = {}
@@ -25,10 +25,14 @@ class ChatGPT:
             self.session.proxies = {
                 "all": proxy # format http://user:pass@ip:port
             }
-            
-        time_start: float = time()
-        self.ip_info: list = IP_Info.fetch_info(self.session)
-        Log.Success(f"IP info fetched in {round((time() - time_start) * 1000)}ms")
+        
+        if ip_info is not None:
+            self.ip_info: list = ip_info
+        else:
+            time_start: float = time()
+            self.ip_info = IP_Info.fetch_info(self.session)
+            Log.Success(f"IP info fetched in {round((time() - time_start) * 1000)}ms")
+        
         self.timezone_offset: int = int(datetime.now(ZoneInfo(self.ip_info[5])).utcoffset().total_seconds() / 60)
         self.reacts: list = [
             "location",
