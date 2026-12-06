@@ -11,7 +11,7 @@ JSONL_FILE: str = "restaurant_prompts.jsonl"
 OUTPUT_FILE: str = "restaurant_answers.jsonl"
 PARALLEL_CALLS: int = 4
 JITTER_SECONDS: float = 5.0  # max random delay before a call starts
-PROXY: Optional[str] = None  # e.g. "http://user:pass@ip:port"
+PROXY: Optional[str] = "socks5://192.252.214.20:15864"  # e.g. "http://user:pass@ip:port"
 
 
 def load_prompts(filename: str) -> list:
