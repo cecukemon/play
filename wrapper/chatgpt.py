@@ -6,7 +6,7 @@ from datetime     import datetime
 from uuid         import uuid4
 from json         import loads
 from time         import time
-from typing       import Any
+from typing       import Any, Optional
 from base64       import b64decode
 from PIL import Image
 from io import BytesIO
@@ -26,7 +26,9 @@ class ChatGPT:
                 "all": proxy # format http://user:pass@ip:port
             }
             
+        time_start: float = time()
         self.ip_info: list = IP_Info.fetch_info(self.session)
+        Log.Success(f"IP info fetched in {round((time() - time_start) * 1000)}ms")
         self.timezone_offset: int = int(datetime.now(ZoneInfo(self.ip_info[5])).utcoffset().total_seconds() / 60)
         self.reacts: list = [
             "location",
@@ -338,11 +340,54 @@ class ChatGPT:
                         result.append(data['v'])
                         
         return (''.join(result)).replace("\n", "")
+    
+    def _post_conversation(self, conversation_data: dict) -> str:
+        """
+        Sends the conversation request, streams the response and logs timings.
+        
+        @param conversation_data: Payload for the conversation endpoint.
+        @return:                  Complete response text.
+        """
+        
+        time_start: float = time()
+        
+        conversation_request: requests.models.Response = self.session.post(
+            'https://chatgpt.com/backend-anon/f/conversation',
+            json=conversation_data,
+            stream=True,
+        )
+        self.session.cookies.update(conversation_request.cookies)
+        
+        chunks: list = []
+        time_first_byte: float = 0.0
+        
+        for chunk in conversation_request.iter_content():
+            if not chunk:
+                continue
+            
+            if time_first_byte == 0.0:
+                time_first_byte = time()
+                Log.Success(f"First response byte received after {round((time_first_byte - time_start) * 1000)}ms (time to first byte)")
+            
+            chunks.append(chunk)
+        
+        encoding: Optional[str] = getattr(conversation_request, "encoding", None) or "utf-8"
+        text: str = b"".join(chunks).decode(encoding, errors="replace")
+        
+        Log.Success(f"Response completed after {round((time() - time_start) * 1000)}ms")
+        
+        if 'Unusual activity' in text:
+            Log.Error("Your IP got flagged by chatgpt, retry with a new IP")
+            exit(conversation_request.status_code)
+        
+        return text
         
     def _fetch_cookies(self) -> None:
         
+        time_start: float = time()
         load_site: requests.models.Response = self.session.get("https://chatgpt.com")
         self.session.cookies.update(load_site.cookies)
+        Log.Success(f"ChatGPT cookies fetched in {round((time() - time_start) * 1000)}ms")
 
         self.data["prod"] = load_site.text.split('data-build="')[1].split('"')[0]
         self.data["device-id"] = self.session.cookies.get("oai-did")
@@ -407,7 +452,9 @@ class ChatGPT:
             'p': p_value,
         }
         
+        time_start: float = time()
         requirements_request: requests.models.Response = self.session.post('https://chatgpt.com/backend-anon/sentinel/chat-requirements', json=requirements_data)
+        Log.Success(f"Chat requirements (proof of work challenge + turnstile bytecode) received in {round((time() - time_start) * 1000)}ms")
 
         if requirements_request.status_code == 200:
             self.data["token"] = requirements_request.json().get("token")
@@ -463,7 +510,9 @@ class ChatGPT:
                 ],
             }
                     
+        time_start: float = time()
         conduit_request: requests.models.Response = self.session.post('https://chatgpt.com/backend-anon/f/conversation/prepare', json=post_data)
+        Log.Success(f"Conduit token fetched in {round((time() - time_start) * 1000)}ms")
         
         if '"status":"ok"' in conduit_request.text:
             return conduit_request.json().get("conduit_token")
@@ -545,18 +594,11 @@ class ChatGPT:
             'force_parallel_switch': 'auto',
         }
         
-        conversation_request: requests.models.Response = self.session.post('https://chatgpt.com/backend-anon/f/conversation', json=conversation_data)
-        self.session.cookies.update(conversation_request.cookies)
+        conversation_text: str = self._post_conversation(conversation_data)
         
-        if 'Unusual activity' in conversation_request.text:
-            Log.Error("Your IP got flagged by chatgpt, retry with a new IP")
-            exit(conversation_request.status_code)
-
-        #print(conversation_request.text)    
-        
-        self.data["conversation_id"] = Utils.between(conversation_request.text, '"conversation_id":"', '"')
-        self.data["parent_message_id"] = Utils.between(conversation_request.text, '"message_id":"', '"')
-        self.response = self._parse_event_stream(conversation_request.text)
+        self.data["conversation_id"] = Utils.between(conversation_text, '"conversation_id":"', '"')
+        self.data["parent_message_id"] = Utils.between(conversation_text, '"message_id":"', '"')
+        self.response = self._parse_event_stream(conversation_text)
 
     def upload_image(self, image: str) -> None:
         
@@ -702,16 +744,11 @@ class ChatGPT:
             'force_parallel_switch': 'auto',
         }
         
-        conversation_request: requests.models.Response = self.session.post('https://chatgpt.com/backend-anon/f/conversation', json=conversation_data)
-        self.session.cookies.update(conversation_request.cookies)
+        conversation_text: str = self._post_conversation(conversation_data)
         
-        if 'Unusual activity' in conversation_request.text:
-            Log.Error("Your IP got flagged by chatgpt, retry with a new IP")
-            exit(conversation_request.status_code)
-        
-        self.data["conversation_id"] = Utils.between(conversation_request.text, '"conversation_id": "', '"')
-        self.data["parent_message_id"] = Utils.between(conversation_request.text, '"message_id": "', '"')
-        self.response = self._parse_event_stream(conversation_request.text)
+        self.data["conversation_id"] = Utils.between(conversation_text, '"conversation_id": "', '"')
+        self.data["parent_message_id"] = Utils.between(conversation_text, '"message_id": "', '"')
+        self.response = self._parse_event_stream(conversation_text)
     
     def hold_conversation(self, message: str, new: bool = True) -> None:
         self.index = 2000
@@ -798,23 +835,22 @@ class ChatGPT:
             'force_parallel_switch': 'auto',
         }
         
-        conversation_request: requests.models.Response = self.session.post('https://chatgpt.com/backend-anon/f/conversation', json=conversation_data)
-        self.session.cookies.update(conversation_request.cookies)
+        conversation_text: str = self._post_conversation(conversation_data)
         
-        if 'Unusual activity' in conversation_request.text:
-            Log.Error("Your IP got flagged by chatgpt, retry with a new IP")
-            exit(conversation_request.status_code)
+        self.data["conversation_id"] = Utils.between(conversation_text, '"conversation_id": "', '"')
+        self.data["parent_message_id"] = Utils.between(conversation_text, '"message_id": "', '"')
         
-        self.data["conversation_id"] = Utils.between(conversation_request.text, '"conversation_id": "', '"')
-        self.data["parent_message_id"] = Utils.between(conversation_request.text, '"message_id": "', '"')
-        
-        self.response = self._parse_event_stream(conversation_request.text)
+        self.response = self._parse_event_stream(conversation_text)
     
     def ask_question(self, message: str, image: str = None) -> str:
+        
+        time_start: float = time()
         
         if not image:
             self.start_conversation(message)
         else:
             self.start_with_image(message, image)
+        
+        Log.Success(f"ask_question finished in {round((time() - time_start) * 1000)}ms total")
         
         return self.response

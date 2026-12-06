@@ -1,6 +1,7 @@
 from json   import dumps
 from base64 import b64encode
 from time   import time
+from ..logger import Log
 
 
 class Challenges:
@@ -56,4 +57,5 @@ class Challenges:
         for i in range(500000):
             a = Challenges._runCheck(t0, t, n, i, config)
             if a:
+                Log.Success(f"Proof of work solved in {round(time() * 1000 - t0)}ms after {i + 1} attempts")
                 return "gAAAAAB" + a

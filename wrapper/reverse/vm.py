@@ -1,8 +1,10 @@
 from json        import dumps, loads
 from base64      import b64decode, b64encode
 from random      import randint, random
+from time        import time
 from .decompiler import Decompiler
 from .parse      import Parser
+from ..logger    import Log
 
 
 class VM:
@@ -23,9 +25,14 @@ class VM:
     @staticmethod
     def get_turnstile(turnstile: str, token: str, ip_info: str) -> str:
         
+        time_start: float = time()
+        
         decompiled: str = Decompiler.decompile_vm(turnstile, token)
+        time_decompiled: float = time()
+        Log.Success(f"Turnstile bytecode decompiled in {round((time_decompiled - time_start) * 1000)}ms")
         
         xor_key, keys = Parser.parse_keys(decompiled)
+        Log.Success(f"Turnstile VM bytecode executed (keys parsed) in {round((time() - time_decompiled) * 1000)}ms")
 
         payload: dict = {}
     
@@ -78,5 +85,7 @@ class VM:
                 print(f"UNKNOWN ITEM WTFFFF {key},{value}")
         
         turnstile_token: str = b64encode(VM.xor(dumps(payload, separators=(',', ':')), xor_key).encode("utf-8")).decode("utf-8")
+        
+        Log.Success(f"Turnstile token generated in {round((time() - time_start) * 1000)}ms total")
         
         return turnstile_token
