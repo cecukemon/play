@@ -1,4 +1,4 @@
-from typing    import Callable, Any, Optional, Type
+from typing    import Callable, Any, Optional
 from .logger   import Log
 from functools import wraps
 
@@ -42,5 +42,13 @@ class Utils:
         main_text: Optional[str],
         value_1: Optional[str],
         value_2: Optional[str],
-        ) -> Type[str]:
-        return main_text.split(value_1)[1].split(value_2)[0]
+        ) -> Optional[str]:
+        if not main_text or not value_1 or not value_2:
+            return None
+        
+        parts: list = main_text.split(value_1)
+        
+        if len(parts) < 2:
+            return None
+        
+        return parts[1].split(value_2)[0]
