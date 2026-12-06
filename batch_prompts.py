@@ -40,11 +40,15 @@ def load_prompts(filename: str) -> list:
     return prompts
 
 
-def fetch_ip_info() -> list:
+def fetch_ip_info() -> Optional[list]:
     """
     Fetches the IP info once, using the same session setup as ChatGPT.
     
-    @return: [ip, city, region, lat, lng, timezone] for the current proxy.
+    No fallback values: if the proxy is dead, this returns None so the batch
+    can abort instead of running with bogus IP info.
+    
+    @return: [ip, city, region, lat, lng, timezone] for the current proxy,
+             or None if the lookup failed.
     """
     session = requests.Session(impersonate="chrome133a")
     session.headers = Headers.DEFAULT
@@ -52,7 +56,7 @@ def fetch_ip_info() -> list:
     if PROXY:
         session.proxies = {"all": PROXY}
     
-    return IP_Info.fetch_info(session)
+    return IP_Info.fetch_info(session, fallback=False)
 
 
 def ask(prompt: str, ip_info: Optional[list] = None) -> Optional[str]:
@@ -80,7 +84,12 @@ def main() -> None:
     prompts = load_prompts(JSONL_FILE)
     Log.Info(f"Loaded {len(prompts)} prompts, running up to {PARALLEL_CALLS} in parallel")
     
-    ip_info: list = fetch_ip_info()
+    ip_info: Optional[list] = fetch_ip_info()
+    
+    if ip_info is None:
+        Log.Error(f"Could not fetch IP info through proxy {PROXY!r} - the proxy seems to be dead or unreachable, aborting")
+        exit(1)
+    
     Log.Success(f"IP info fetched once and shared by all calls: {ip_info}")
     
     done: int = 0

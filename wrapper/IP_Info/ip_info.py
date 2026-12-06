@@ -10,25 +10,31 @@ from ..runtime  import Utils
 class IP_Info:
     
     FALLBACK_TIMEZONE: str = "UTC"
+    TIMEOUT_SECONDS: int = 5
     
     @staticmethod
-    def fetch_info(session: requests.session.Session) -> list:
+    def fetch_info(session: requests.session.Session, fallback: bool = True) -> Optional[list]:
         """
         Collects [ip, city, region, lat, lng, timezone] for the current IP.
         
         Tries a JSON API first and falls back to scraping, since the scraped
         HTML changes regularly and used to crash with an IndexError.
         
-        @param session: Session used for the requests (keeps proxies/headers).
-        @return:        List with the IP info, timezone always a valid IANA name.
+        @param session:  Session used for the requests (keeps proxies/headers).
+        @param fallback: Use scraping/fallback values when the JSON API fails.
+                         When False, returns None instead (useful as a preflight).
+        @return:         List with the IP info, timezone always a valid IANA name.
         """
         
         ip_infos: Optional[list] = IP_Info._fetch_from_ipinfo(session)
         
-        if ip_infos is None:
+        if ip_infos is None and fallback:
             ip_infos = IP_Info._fetch_from_iplocation(session)
         
         if ip_infos is None:
+            if not fallback:
+                return None
+            
             Log.Error("Could not fetch IP info, using fallback values")
             ip_infos = ["0.0.0.0", "Unknown", "Unknown", "0.0", "0.0", IP_Info.FALLBACK_TIMEZONE]
         
@@ -50,7 +56,7 @@ class IP_Info:
     @staticmethod
     def _fetch_from_ipinfo(session: requests.session.Session) -> Optional[list]:
         try:
-            info_request: requests.models.Response = session.get('https://ipinfo.io/json', timeout=15)
+            info_request: requests.models.Response = session.get('https://ipinfo.io/json', timeout=IP_Info.TIMEOUT_SECONDS)
             
             if info_request.status_code != 200:
                 return None
@@ -74,7 +80,7 @@ class IP_Info:
     @staticmethod
     def _fetch_from_iplocation(session: requests.session.Session) -> Optional[list]:
         try:
-            info_request: requests.models.Response = session.get('https://iplocation.com/', timeout=15)
+            info_request: requests.models.Response = session.get('https://iplocation.com/', timeout=IP_Info.TIMEOUT_SECONDS)
             text: str = info_request.text
             
             ip_infos: list = [
@@ -85,7 +91,7 @@ class IP_Info:
                 Utils.between(text, '<td class="lng">', '<'),
             ]
             
-            info_request_2: requests.models.Response = session.get('https://ipaddresslocation.net/ip-to-timezone', timeout=15)
+            info_request_2: requests.models.Response = session.get('https://ipaddresslocation.net/ip-to-timezone', timeout=IP_Info.TIMEOUT_SECONDS)
             
             ip_infos.append(Utils.between(info_request_2.text, 'Time Zone</dt><dd class="tool-result-row-value"><span class="tool-result-value">', '</span>'))
             
