@@ -28,7 +28,7 @@ class Log:
         :param message: Message to Log
         """
         
-        timestamp: Optional[int] = datetime.fromtimestamp(time()).strftime("%H:%M:%S")
+        timestamp: Optional[int] = datetime.fromtimestamp(time()).strftime("%H:%M:%S.%f")[:-3]
         
         log_message = (
             f"{Fore.LIGHTBLACK_EX}[{Fore.MAGENTA}{timestamp}{Fore.RESET}{Fore.LIGHTBLACK_EX}]{Fore.RESET} "
