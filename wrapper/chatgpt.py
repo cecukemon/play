@@ -551,9 +551,11 @@ class ChatGPT:
         if 'Unusual activity' in conversation_request.text:
             Log.Error("Your IP got flagged by chatgpt, retry with a new IP")
             exit(conversation_request.status_code)
+
+        #print(conversation_request.text)    
         
-        self.data["conversation_id"] = Utils.between(conversation_request.text, '"conversation_id": "', '"')
-        self.data["parent_message_id"] = Utils.between(conversation_request.text, '"message_id": "', '"')
+        self.data["conversation_id"] = Utils.between(conversation_request.text, '"conversation_id":"', '"')
+        self.data["parent_message_id"] = Utils.between(conversation_request.text, '"message_id":"', '"')
         self.response = self._parse_event_stream(conversation_request.text)
 
     def upload_image(self, image: str) -> None:
