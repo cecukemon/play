@@ -14,6 +14,10 @@ from io import BytesIO
 
 class ChatGPT:
     
+    REQUEST_TIMEOUT: int = 15
+    UPLOAD_TIMEOUT: int = 60
+    CONVERSATION_TIMEOUT: int = 300
+    
     
     def __init__(self, proxy: str=None, cookies: dict = None, ip_info: list = None) -> Any:
         self.session: requests.session.Session = requests.Session(impersonate="chrome133a")
@@ -312,6 +316,24 @@ class ChatGPT:
             base36 = chars[r] + base36
         return base36
     
+    def _request(self, method: str, url: str, timeout: int, **kwargs: Any) -> requests.models.Response:
+        """
+        Performs a request with an explicit timeout.
+        
+        Logs method and URL when the request fails, since curl's timeout
+        error itself doesn't say which request timed out.
+        
+        @param method:  HTTP method.
+        @param url:     Request URL.
+        @param timeout: Timeout in seconds.
+        @return:        The response.
+        """
+        try:
+            return self.session.request(method, url, timeout=timeout, **kwargs)
+        except Exception as e:
+            Log.Error(f"{method} {url} failed after {timeout}s: {e}")
+            raise
+    
     def _parse_event_stream(self, stream_data: str) -> str:
         result: list = []
         lines: list = stream_data.strip().split('\n')
@@ -355,8 +377,12 @@ class ChatGPT:
         
         time_start: float = time()
         
-        conversation_request: requests.models.Response = self.session.post(
-            'https://chatgpt.com/backend-anon/f/conversation',
+        conversation_url: str = 'https://chatgpt.com/backend-anon/f/conversation'
+        
+        conversation_request: requests.models.Response = self._request(
+            "POST",
+            conversation_url,
+            timeout=self.CONVERSATION_TIMEOUT,
             json=conversation_data,
             stream=True,
         )
@@ -365,15 +391,19 @@ class ChatGPT:
         chunks: list = []
         time_first_byte: float = 0.0
         
-        for chunk in conversation_request.iter_content():
-            if not chunk:
-                continue
-            
-            if time_first_byte == 0.0:
-                time_first_byte = time()
-                Log.Success(f"First response byte received after {round((time_first_byte - time_start) * 1000)}ms (time to first byte)")
-            
-            chunks.append(chunk)
+        try:
+            for chunk in conversation_request.iter_content():
+                if not chunk:
+                    continue
+                
+                if time_first_byte == 0.0:
+                    time_first_byte = time()
+                    Log.Success(f"First response byte received after {round((time_first_byte - time_start) * 1000)}ms (time to first byte)")
+                
+                chunks.append(chunk)
+        except Exception as e:
+            Log.Error(f"Streaming from {conversation_url} failed after {round((time() - time_start) * 1000)}ms: {e}")
+            raise
         
         encoding: Optional[str] = getattr(conversation_request, "encoding", None) or "utf-8"
         text: str = b"".join(chunks).decode(encoding, errors="replace")
@@ -389,7 +419,7 @@ class ChatGPT:
     def _fetch_cookies(self) -> None:
         
         time_start: float = time()
-        load_site: requests.models.Response = self.session.get("https://chatgpt.com")
+        load_site: requests.models.Response = self._request("GET", "https://chatgpt.com", timeout=self.REQUEST_TIMEOUT)
         self.session.cookies.update(load_site.cookies)
         Log.Success(f"ChatGPT cookies fetched in {round((time() - time_start) * 1000)}ms")
 
@@ -457,7 +487,7 @@ class ChatGPT:
         }
         
         time_start: float = time()
-        requirements_request: requests.models.Response = self.session.post('https://chatgpt.com/backend-anon/sentinel/chat-requirements', json=requirements_data)
+        requirements_request: requests.models.Response = self._request("POST", 'https://chatgpt.com/backend-anon/sentinel/chat-requirements', timeout=self.REQUEST_TIMEOUT, json=requirements_data)
         Log.Success(f"Chat requirements (proof of work challenge + turnstile bytecode) received in {round((time() - time_start) * 1000)}ms")
 
         if requirements_request.status_code == 200:
@@ -515,7 +545,7 @@ class ChatGPT:
             }
                     
         time_start: float = time()
-        conduit_request: requests.models.Response = self.session.post('https://chatgpt.com/backend-anon/f/conversation/prepare', json=post_data)
+        conduit_request: requests.models.Response = self._request("POST", 'https://chatgpt.com/backend-anon/f/conversation/prepare', timeout=self.REQUEST_TIMEOUT, json=post_data)
         Log.Success(f"Conduit token fetched in {round((time() - time_start) * 1000)}ms")
         
         if '"status":"ok"' in conduit_request.text:
@@ -627,13 +657,13 @@ class ChatGPT:
             'timezone_offset_min': self.timezone_offset,
             'reset_rate_limits': False,
         }
-        file_request: requests.models.Response = self.session.post('https://chatgpt.com/backend-anon/files', json=image_data)
+        file_request: requests.models.Response = self._request("POST", 'https://chatgpt.com/backend-anon/files', timeout=self.UPLOAD_TIMEOUT, json=image_data)
         
         self.data["file_id"] = file_request.json().get("file_id")
         upload_url: str = file_request.json().get("upload_url")
         
         self.session.headers = Headers.FILE
-        upload_request: requests.models.Response = self.session.put(upload_url, data=b64decode(image))
+        upload_request: requests.models.Response = self._request("PUT", upload_url, timeout=self.UPLOAD_TIMEOUT, data=b64decode(image))
 
         self.session.headers = Headers.REQUIREMENTS
         self.session.headers.update({
@@ -648,7 +678,7 @@ class ChatGPT:
             'file_name': f'{self.file_name}.png',
         }
         
-        process_request: requests.models.Response = self.session.post('https://chatgpt.com/backend-anon/files/process_upload_stream', json=process_data)
+        process_request: requests.models.Response = self._request("POST", 'https://chatgpt.com/backend-anon/files/process_upload_stream', timeout=self.UPLOAD_TIMEOUT, json=process_data)
         
         if "Succeeded processing " in process_request.text:
             return
