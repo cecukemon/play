@@ -6,6 +6,7 @@ from datetime     import datetime
 from uuid         import uuid4
 from json         import loads
 from time         import time
+from threading    import Lock
 from typing       import Any, Optional
 from base64       import b64decode
 from PIL import Image
@@ -17,6 +18,9 @@ class ChatGPT:
     REQUEST_TIMEOUT: int = 15
     UPLOAD_TIMEOUT: int = 60
     CONVERSATION_TIMEOUT: int = 300
+    
+    _shared_states: dict = {}
+    _shared_lock = Lock()
     
     
     def __init__(self, proxy: str=None, cookies: dict = None, ip_info: list = None) -> Any:
@@ -301,11 +305,60 @@ class ChatGPT:
             "_oaiHandleSessionExpired"
         ]
         
-        if not cookies:
-            self._fetch_cookies()
-        else:
+        if cookies:
             self.session.cookies.update(cookies)
-            
+        
+        self._load_shared_state(proxy or "")
+    
+    def _load_shared_state(self, proxy_key: str) -> None:
+        """
+        Reuses the cookies, sentinel tokens, proof of work and turnstile token
+        computed by the first ChatGPT instance for the same proxy.
+        
+        Priming (everything that only has to happen once) runs on the first
+        instance; all later instances just copy the cached results.
+        
+        @param proxy_key: Proxy URL, used as the cache key.
+        """
+        with ChatGPT._shared_lock:
+            if proxy_key not in ChatGPT._shared_states:
+                time_start: float = time()
+                
+                self._fetch_cookies()
+                self._get_tokens()
+                
+                proof_token: str = Challenges.solve_pow(self.data["proofofwork"]["seed"], self.data["proofofwork"]["difficulty"], self.data["config"])
+                turnstile_token: str = VM.get_turnstile(self.data["bytecode"], self.data["vm_token"], str(self.ip_info[:-1]))
+                
+                ChatGPT._shared_states[proxy_key] = {
+                    "cookies": self.session.cookies,
+                    "data": {
+                        **self.data,
+                        "proof_token": proof_token,
+                        "turnstile_token": turnstile_token,
+                    },
+                }
+                
+                Log.Success(f"Shared ChatGPT state primed in {round((time() - time_start) * 1000)}ms (cookies, sentinel tokens, proof of work, turnstile)")
+                return
+        
+        shared: dict = ChatGPT._shared_states[proxy_key]
+        self.session.cookies.update(shared["cookies"])
+        self.data.update(shared["data"])
+    
+    @classmethod
+    def reset_shared_state(cls, proxy_key: Optional[str] = None) -> None:
+        """
+        Clears the cached shared state so the next instance primes it again.
+        
+        @param proxy_key: Proxy URL to clear, or None to clear everything.
+        """
+        with cls._shared_lock:
+            if proxy_key is None:
+                cls._shared_states.clear()
+            else:
+                cls._shared_states.pop(proxy_key, None)
+    
     def _generate_react(self) -> str:
         n = random() 
         base36 = ''
@@ -413,6 +466,9 @@ class ChatGPT:
         if 'Unusual activity' in text:
             Log.Error("Your IP got flagged by chatgpt, retry with a new IP")
             exit(conversation_request.status_code)
+        
+        if '"conversation_id"' not in text:
+            Log.Error(f"Conversation response looks invalid (status {conversation_request.status_code}, {len(text)} chars): {text[:500]!r}")
         
         return text
         
@@ -558,13 +614,9 @@ class ChatGPT:
     
     def start_conversation(self, message: str) -> None:
         
-        self._get_tokens()
         conduit_token: str = self.get_conduit()
         
         time_1: int = randint(6000, 9000)
-        proof_token: str = Challenges.solve_pow(self.data["proofofwork"]["seed"], self.data["proofofwork"]["difficulty"], self.data["config"])
-        Log.Success(f"Solved POW: {proof_token}")
-        turnstile_token: str = VM.get_turnstile(self.data["bytecode"], self.data["vm_token"], str(self.ip_info[:-1]))
 
         self.session.headers = Headers.CONVERSATION
         self.session.headers.update({
@@ -572,8 +624,8 @@ class ChatGPT:
             'oai-device-id': self.data["device-id"],
             'oai-echo-logs': f'0,{time_1},1,{time_1 + randint(1000, 1200)}',
             'openai-sentinel-chat-requirements-token': self.data["token"],
-            'openai-sentinel-proof-token': proof_token,
-            'openai-sentinel-turnstile-token': turnstile_token,
+            'openai-sentinel-proof-token': self.data["proof_token"],
+            'openai-sentinel-turnstile-token': self.data["turnstile_token"],
             'x-conduit-token': conduit_token,
         })
 
@@ -689,14 +741,10 @@ class ChatGPT:
         
     def start_with_image(self, message: str, image: str) -> None:
         
-        self._get_tokens()
         conduit_token: str = self.get_conduit()
         self.upload_image(image)
         
         time_1: int = randint(6000, 9000)
-        proof_token: str = Challenges.solve_pow(self.data["proofofwork"]["seed"], self.data["proofofwork"]["difficulty"], self.data["config"])
-        
-        turnstile_token: str = VM.get_turnstile(self.data["bytecode"], self.data["vm_token"], str(self.ip_info[:-1]))
 
         self.session.headers = Headers.CONVERSATION
         self.session.headers.update({
@@ -704,8 +752,8 @@ class ChatGPT:
             'oai-device-id': self.data["device-id"],
             'oai-echo-logs': f'0,{time_1},1,{time_1 + randint(1000, 1200)}',
             'openai-sentinel-chat-requirements-token': self.data["token"],
-            'openai-sentinel-proof-token': proof_token,
-            'openai-sentinel-turnstile-token': turnstile_token,
+            'openai-sentinel-proof-token': self.data["proof_token"],
+            'openai-sentinel-turnstile-token': self.data["turnstile_token"],
             'x-conduit-token': conduit_token,
         })
 
@@ -792,14 +840,9 @@ class ChatGPT:
         
         conduit_token: str = self.get_conduit(next=True)
         
-        self._get_tokens(randint(self.index, self.index + 1000))
         self.index += 3000
         
         time_1: int = randint(self.index, self.index + 3000)
-        proof_token: str = Challenges.solve_pow(self.data["proofofwork"]["seed"], self.data["proofofwork"]["difficulty"], self.data["config"])
-        
-        turnstile_token: str = VM.get_turnstile(self.data["bytecode"], self.data["vm_token"], str(self.ip_info[:-1]))
-
 
         self.session.headers = Headers.CONVERSATION
         self.session.headers.update({
@@ -807,8 +850,8 @@ class ChatGPT:
             'oai-device-id': self.data["device-id"],
             'oai-echo-logs': f'0,{time_1},1,{time_1 + randint(1000, 1200)}',
             'openai-sentinel-chat-requirements-token': self.data["token"],
-            'openai-sentinel-proof-token': proof_token,
-            'openai-sentinel-turnstile-token': turnstile_token,
+            'openai-sentinel-proof-token': self.data["proof_token"],
+            'openai-sentinel-turnstile-token': self.data["turnstile_token"],
             'x-conduit-token': conduit_token,
         })
         

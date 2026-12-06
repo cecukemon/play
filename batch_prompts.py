@@ -140,6 +140,10 @@ def main() -> None:
         Log.Error("Could not find a working proxy, aborting")
         exit(1)
     
+    # Prime the shared state once: cookies, sentinel tokens, proof of work and
+    # turnstile token. Every ChatGPT instance below reuses it.
+    ChatGPT(proxy=proxy, ip_info=ip_info)
+    
     done: int = 0
     
     with open(OUTPUT_FILE, "w", encoding="utf-8") as output, \
