@@ -1,6 +1,7 @@
 import json
+import os
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from random import shuffle, uniform
+from random import randint, uniform
 from time import sleep
 from typing import Optional
 
@@ -13,8 +14,11 @@ JSONL_FILE: str = "restaurant_prompts.jsonl"
 OUTPUT_FILE: str = "restaurant_answers.jsonl"
 PARALLEL_CALLS: int = 4
 JITTER_SECONDS: float = 5.0  # max random delay before a call starts
-PROXY_LIST_URL: str = "https://raw.githubusercontent.com/iplocate/free-proxy-list/main/all-proxies.txt"
-MAX_PROXY_ATTEMPTS: int = 30  # how many random proxies to try before giving up
+WEBSHARE_API_KEY: Optional[str] = os.getenv("WEBSHARE_API_KEY")
+WEBSHARE_PROXY_LIST_URL: str = "https://proxy.webshare.io/api/v2/proxy/list/?mode=backbone&page_size=100"
+WEBSHARE_COUNTRY_CODE: Optional[str] = None  # e.g. "us", "de" (residential geo targeting)
+WEBSHARE_SESSION_ID: Optional[str] = None  # numeric sticky session; auto-generated if None
+MAX_PROXY_ATTEMPTS: int = 30  # how many proxies to try before giving up
 
 
 def load_prompts(filename: str) -> list:
@@ -41,43 +45,84 @@ def load_prompts(filename: str) -> list:
     return prompts
 
 
+def build_username(username: str) -> str:
+    """
+    Builds the residential backbone username targeting a sticky session.
+    
+    Format: {username}[-{country}]-{session_id}
+    
+    A session id is always appended so the same session keeps routing to the
+    same exit IP for its duration. If WEBSHARE_SESSION_ID is not set, a random
+    numeric one is generated.
+    
+    @param username: Base username from the Webshare API.
+    @return:         Username including country and sticky session id.
+    """
+    parts: list = [username]
+    
+    if WEBSHARE_COUNTRY_CODE:
+        parts.append(WEBSHARE_COUNTRY_CODE.lower())
+    
+    session_id: str = str(WEBSHARE_SESSION_ID) if WEBSHARE_SESSION_ID else str(randint(1, 99999999))
+    parts.append(session_id)
+    
+    return "-".join(parts)
+
+
 def load_proxies() -> list:
     """
-    Downloads the free proxy list and returns shuffled http(s) proxies.
+    Fetches the residential proxy list from the Webshare API.
     
-    @return: Shuffled list of unique http(s) proxy URLs.
+    Uses the WEBSHARE_API_KEY environment variable for authentication.
+    Residential plans use backbone mode (p.webshare.io + username/password),
+    so every proxy becomes http://{user-with-params}:{pass}@p.webshare.io:{port}.
+    
+    @return: List of http proxy URLs.
     """
+    if not WEBSHARE_API_KEY:
+        Log.Error("WEBSHARE_API_KEY environment variable is not set")
+        return []
+    
     try:
-        response = requests.get(PROXY_LIST_URL, timeout=15)
+        response = requests.get(
+            WEBSHARE_PROXY_LIST_URL,
+            headers={"Authorization": f"Token {WEBSHARE_API_KEY}"},
+            timeout=15,
+        )
         response.raise_for_status()
+        data: dict = response.json()
     except Exception as e:
-        Log.Error(f"Could not fetch the proxy list: {e}")
+        Log.Error(f"Could not fetch the Webshare proxy list: {e}")
         return []
     
     proxies: list = []
     
-    for line in response.text.splitlines():
-        line = line.strip()
-        
-        if not line or line.startswith("#") or line.startswith(("socks4://", "socks5://")):
+    for item in data.get("results", []):
+        if not item.get("valid", True):
             continue
         
-        if not line.startswith(("http://", "https://")):
-            line = "http://" + line
+        proxy_address: str = item.get("proxy_address")
+        port: int = item.get("port")
+        username: str = item.get("username")
+        password: str = item.get("password")
         
-        proxies.append(line)
+        if not proxy_address or not port:
+            continue
+        
+        if username and password:
+            username = build_username(username)
+            proxies.append(f"http://{username}:{password}@{proxy_address}:{port}")
+        else:
+            proxies.append(f"http://{proxy_address}:{port}")
     
-    proxies = list(dict.fromkeys(proxies))
-    shuffle(proxies)
-    
-    Log.Info(f"Loaded {len(proxies)} http proxies")
+    Log.Info(f"Loaded {len(proxies)} Webshare residential proxies")
     
     return proxies
 
 
 def find_working_proxy() -> tuple[Optional[str], Optional[list]]:
     """
-    Tries random http proxies from the free proxy list until one works.
+    Tries proxies from the Webshare list until one works.
     
     A proxy counts as working when the IP info lookup through it succeeds.
     The ip_info fetched during the test is returned so it isn't fetched again.
@@ -90,7 +135,7 @@ def find_working_proxy() -> tuple[Optional[str], Optional[list]]:
         return None, None
     
     attempts: int = min(MAX_PROXY_ATTEMPTS, len(proxies))
-    Log.Info(f"Trying up to {attempts} random http proxies")
+    Log.Info(f"Trying up to {attempts} Webshare proxies")
     
     for index, proxy in enumerate(proxies[:attempts], start=1):
         Log.Info(f"[{index}/{attempts}] Trying {proxy}")
