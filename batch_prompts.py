@@ -14,7 +14,8 @@ from wrapper import ChatGPT, FlaggedError, Headers, IP_Info, Log
 JSONL_FILE: str = "restaurant_prompts.jsonl"
 OUTPUT_FILE: str = "restaurant_answers.jsonl"
 PARALLEL_CALLS: int = 4
-JITTER_SECONDS: float = 5.0  # max random delay before a call starts
+JITTER_SECONDS: float = 5.0  # max random delay before a worker starts
+PER_PROMPT_DELAY_SECONDS: tuple = (1.0, 3.0)  # random pause between prompts (min, max)
 WEBSHARE_API_KEY: Optional[str] = os.getenv("WEBSHARE_API_KEY")
 WEBSHARE_PROXY_LIST_URL: str = "https://proxy.webshare.io/api/v2/proxy/list/?mode=backbone&page_size=100"
 WEBSHARE_COUNTRY_CODE: Optional[str] = None  # e.g. "us", "de" (residential geo targeting)
@@ -215,6 +216,8 @@ def run_worker(worker_id: int, prompts: list, candidates: list) -> list:
         except Exception as e:
             Log.Error(f"Worker {worker_id}: request failed for {prompt!r}: {e}")
             results.append((prompt, None, False))
+        
+        sleep(uniform(*PER_PROMPT_DELAY_SECONDS))
     
     return results
 
