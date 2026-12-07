@@ -39,6 +39,54 @@ THREAD_PATTERN = re.compile(r"^(?P<thread>\[[^\]]+\])?\s*(?P<message>.*)$")
 # Matches a worker thread tag (e.g. "[worker-0]" or "[ThreadPoolExecutor-0_1]").
 WORKER_PATTERN = re.compile(r"^worker-(\d+)$")
 
+# The timing steps in the order the events actually happen, so the tables read
+# top-to-bottom like a timeline. Matching is by substring on the normalized
+# step name, so variants like "Turnstile VM bytecode executed (keys parsed)"
+# still line up.
+ORDER_PATTERNS: List[str] = [
+    "IP info fetched",
+    "ChatGPT cookies fetched",
+    "Chat requirements",
+    "Proof of work",
+    "Turnstile bytecode decompiled",
+    "Turnstile VM bytecode executed",
+    "Turnstile token generated",
+    "Session primed",
+    "Conduit token fetched",
+    "First response byte",
+    "Response completed",
+    "ask_question finished",
+]
+
+# Derived metric label, always shown last since it summarizes several steps.
+DERIVED_FIRST_PROMPT = "time to first prompt ready (derived)"
+
+
+def step_rank(step: str) -> int:
+    """
+    Returns the event-order rank for a step name.
+
+    @param step: Normalized step name.
+    @return:     Index in ORDER_PATTERNS, or a large value for unknown steps.
+    """
+    lowered = step.lower()
+
+    for index, pattern in enumerate(ORDER_PATTERNS):
+        if pattern.lower() in lowered:
+            return index
+
+    return len(ORDER_PATTERNS) + 10
+
+
+def sort_key(step: str) -> Tuple[int, str]:
+    """
+    Sort key that lays steps out in event order, with the derived metric last.
+    """
+    if step == DERIVED_FIRST_PROMPT:
+        return (len(ORDER_PATTERNS) + 100, step)
+
+    return (step_rank(step), step)
+
 
 def percentile(values: List[float], pct: float) -> float:
     """
@@ -100,6 +148,16 @@ def parse_log(path: str) -> Tuple[Dict[int, Dict[str, List[int]]], Dict[str, Lis
     worker_ids: set = set()
     flagged_workers: set = set()
 
+    # First (i.e. priming-time) value per worker per relevant step, used to build
+    # the derived "time to first prompt ready". Only populated for the three
+    # steps that happen once before the first prompt.
+    first_seen: Dict[int, Dict[str, int]] = defaultdict(dict)
+    FIRST_PROMPT_STEPS: Tuple[str, ...] = (
+        "IP info fetched",
+        "Session primed",
+        "Conduit token fetched",
+    )
+
     with open(path, "r", encoding="utf-8", errors="replace") as file:
         for line in file:
             # Drop the leading timestamp + level so only "[thread] message" remains.
@@ -145,6 +203,29 @@ def parse_log(path: str) -> Tuple[Dict[int, Dict[str, List[int]]], Dict[str, Lis
             if worker_id is not None:
                 per_worker[worker_id][step].append(milliseconds)
 
+                for candidate in FIRST_PROMPT_STEPS:
+                    if candidate.lower() in step.lower() and candidate not in first_seen[worker_id]:
+                        # Only the first occurrence on this worker is the priming one;
+                        # conduit is fetched per prompt, but the first one is what
+                        # gates the first prompt.
+                        first_seen[worker_id][candidate] = milliseconds
+
+    # Derive "time to first prompt ready" per worker: the sum of the one-time
+    # setup steps that must finish before the first conversation POST. IP info is
+    # only present when it wasn't pre-fetched (e.g. manual.py / api_server.py),
+    # so it's included only when logged.
+    for worker_id, steps in first_seen.items():
+        if "Session primed" not in steps or "Conduit token fetched" not in steps:
+            continue
+
+        total: int = (
+            steps.get("IP info fetched", 0)
+            + steps["Session primed"]
+            + steps["Conduit token fetched"]
+        )
+        per_worker[worker_id][DERIVED_FIRST_PROMPT].append(total)
+        overall[DERIVED_FIRST_PROMPT].append(total)
+
     # "Response completed" is emitted once per prompt whose request produced a
     # full response stream (the flagged prompt also completes before raising),
     # so it counts the prompts that were actually sent to the API.
@@ -183,8 +264,8 @@ def print_table(title: str, buckets: Dict[str, List[int]]) -> None:
     print(header)
     print("-" * len(header))
 
-    # Keep steps in their first-seen order for stable, readable output.
-    for step in sorted(buckets, key=lambda s: (s != "ask_question finished", s)):
+    # Lay steps out in the order the events happen, derived metric last.
+    for step in sorted(buckets, key=sort_key):
         values = buckets[step]
         if not values:
             continue
