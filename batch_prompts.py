@@ -6,7 +6,7 @@ from typing import Optional
 
 from curl_cffi import requests
 
-from wrapper import ChatGPT, Headers, IP_Info, Log
+from wrapper import ChatGPT, FlaggedError, Headers, IP_Info, Log
 
 
 JSONL_FILE: str = "restaurant_prompts.jsonl"
@@ -108,31 +108,53 @@ def find_working_proxy() -> tuple[Optional[str], Optional[list]]:
     return None, None
 
 
-def ask(prompt: str, proxy: str, ip_info: list) -> Optional[str]:
+def run_worker(worker_id: int, prompts: list, proxy: str, ip_info: list) -> list:
     """
-    Asks a single prompt with its own ChatGPT session.
+    Worker thread: keeps one ChatGPT session (own cookies, tokens, challenges)
+    and asks it all of the given prompts sequentially.
     
-    One instance per call keeps the parallel calls isolated from each other.
-    The shared proxy and ip_info are passed in so they aren't looked up per call.
-    A random jitter before the request avoids all calls starting at once.
+    If the session gets flagged ("Unusual activity"), the worker stops
+    immediately and reports the prompts it never got to.
     
-    @param prompt:  Prompt to send.
-    @param proxy:   Working proxy shared by all calls.
-    @param ip_info: Pre-fetched IP info shared by all calls.
-    @return:        Answer, or None if the request failed.
+    @param worker_id: Index of the worker, only used for logging.
+    @param prompts:   Prompts assigned to this worker.
+    @param proxy:     Working proxy shared by all workers.
+    @param ip_info:   Pre-fetched IP info shared by all workers.
+    @return:          List of (prompt, answer, skipped) results.
     """
     sleep(uniform(0, JITTER_SECONDS))
     
-    try:
-        return ChatGPT(proxy=proxy, ip_info=ip_info).ask_question(prompt)
-    except Exception as e:
-        Log.Error(f"Request failed for {prompt!r}: {e}")
-        return None
+    results: list = []
+    chatgpt: Optional[ChatGPT] = None
+    
+    for index, prompt in enumerate(prompts):
+        try:
+            if chatgpt is None:
+                chatgpt = ChatGPT(proxy=proxy, ip_info=ip_info)
+                Log.Info(f"Worker {worker_id}: own session primed (own cookies, tokens, PoW, turnstile)")
+            
+            answer: Optional[str] = chatgpt.ask_question(prompt)
+            results.append((prompt, answer, False))
+        
+        except FlaggedError as e:
+            Log.Error(f"Worker {worker_id}: session flagged ({e}), terminating after {index} prompt(s)")
+            results.append((prompt, None, False))
+            
+            for skipped in prompts[index + 1:]:
+                results.append((skipped, None, True))
+            
+            return results
+        
+        except Exception as e:
+            Log.Error(f"Worker {worker_id}: request failed for {prompt!r}: {e}")
+            results.append((prompt, None, False))
+    
+    return results
 
 
 def main() -> None:
     prompts = load_prompts(JSONL_FILE)
-    Log.Info(f"Loaded {len(prompts)} prompts, running up to {PARALLEL_CALLS} in parallel")
+    Log.Info(f"Loaded {len(prompts)} prompts, running {PARALLEL_CALLS} workers in parallel")
     
     proxy, ip_info = find_working_proxy()
     
@@ -140,26 +162,31 @@ def main() -> None:
         Log.Error("Could not find a working proxy, aborting")
         exit(1)
     
-    # Prime the shared state once: cookies, sentinel tokens, proof of work and
-    # turnstile token. Every ChatGPT instance below reuses it.
-    ChatGPT(proxy=proxy, ip_info=ip_info)
+    # Split the prompts into one contiguous chunk per worker, so each worker
+    # reuses its own ChatGPT session for its whole chunk.
+    chunks: list = [prompts[i::PARALLEL_CALLS] for i in range(PARALLEL_CALLS)]
     
     done: int = 0
     
     with open(OUTPUT_FILE, "w", encoding="utf-8") as output, \
          ThreadPoolExecutor(max_workers=PARALLEL_CALLS) as executor:
         
-        futures = {executor.submit(ask, prompt, proxy, ip_info): prompt for prompt in prompts}
+        futures = {
+            executor.submit(run_worker, worker_id, chunk, proxy, ip_info): worker_id
+            for worker_id, chunk in enumerate(chunks)
+        }
         
         for future in as_completed(futures):
-            prompt: str = futures[future]
-            answer: Optional[str] = future.result()
-            done += 1
-            
-            output.write(json.dumps({"prompt": prompt, "answer": answer}, ensure_ascii=False) + "\n")
-            output.flush()
-            
-            Log.Success(f"[{done}/{len(prompts)}] answered: {prompt}")
+            for prompt, answer, skipped in future.result():
+                done += 1
+                
+                output.write(json.dumps({"prompt": prompt, "answer": answer, "skipped": skipped}, ensure_ascii=False) + "\n")
+                output.flush()
+                
+                if skipped:
+                    Log.Info(f"[{done}/{len(prompts)}] skipped (session flagged): {prompt}")
+                else:
+                    Log.Success(f"[{done}/{len(prompts)}] answered: {prompt}")
 
 
 if __name__ == "__main__":
