@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from random import uniform
 from time import sleep
 from typing import Optional
+from threading import current_thread
 
 from curl_cffi import requests
 
@@ -178,6 +179,8 @@ def run_worker(worker_id: int, prompts: list, candidates: list) -> list:
     @param candidates: Proxy URLs to try; this worker picks its own from them.
     @return:           List of (prompt, answer, skipped) results.
     """
+    current_thread().name = f"worker-{worker_id}"
+    
     sleep(uniform(0, JITTER_SECONDS))
     
     results: list = []

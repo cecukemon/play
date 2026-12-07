@@ -3,6 +3,13 @@ from datetime    import datetime
 from colorama    import Fore
 from threading   import Lock, current_thread
 from time        import time
+from os          import getenv
+import re
+
+
+# Console output is also appended to this file (plain text, no ANSI colours).
+# Override with the LOG_FILE environment variable.
+LOG_FILE: str = getenv("LOG_FILE", "run.log")
 
 
 class Log:
@@ -17,6 +24,31 @@ class Log:
     }
     
     lock = Lock()
+    
+    ansi_pattern = re.compile(r"\x1b\[[0-9;]*m")
+    
+    @staticmethod
+    def _log_to_file(level: str, message: str, thread: Optional[str] = None) -> None:
+        """
+        Appends a plain (colour-free) log line to LOG_FILE.
+        
+        File logging must never break the console logging, so any error while
+        writing (e.g. permissions) is silently ignored.
+        
+        :param level:   Log level (SUCCESS, ERROR, INFO)
+        :param message: Message to write
+        :param thread:  Optional thread name to include in the line
+        """
+        try:
+            timestamp: str = datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
+            plain: str = Log.ansi_pattern.sub("", str(message))
+            thread_part: str = f"[{thread}] " if thread else ""
+            
+            with open(LOG_FILE, "a", encoding="utf-8") as file:
+                file.write(f"{timestamp} {level} {thread_part}{plain}\n")
+        
+        except Exception:
+            pass
     
     @staticmethod
     def _log(level, prefix, message, thread: Optional[str] = None) -> Optional[None]:
@@ -40,6 +72,7 @@ class Log:
         
         with Log.lock:
             print(log_message)
+            Log._log_to_file(level, message, thread)
 
     @staticmethod
     def Success(message, prefix="[+]", color=colours['SUCCESS']) -> Optional[None]:
