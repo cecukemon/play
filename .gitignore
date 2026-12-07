@@ -2,6 +2,7 @@
 run.log
 *.log
 restaurant_answers.jsonl
+device_ids.json
 
 # Python
 __pycache__/

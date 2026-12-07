@@ -222,7 +222,7 @@ The system handles image uploads through a multi-step process:
 
 **IP Detection**: Uses proxy rotation to avoid rate limits and geographic restrictions
 **Browser Fingerprinting**: Emulates Chrome 139 with consistent headers and device properties
-**Device Tracking**: Maintains stable device IDs (`oai-did`) across sessions  
+**Device Tracking**: Reuses a stable device ID (`oai-did`) per IP, persisted in `device_ids.json` and re-applied on every session
 **Behavioral Analysis**: Simulates realistic timing patterns in `oai-echo-logs`
 **Challenge Solving**: Passes all cryptographic and computational verification steps
 

@@ -1,4 +1,5 @@
 from wrapper      import Log, Utils, Headers, Challenges, VM, IP_Info
+from .device_ids  import DeviceIDs
 from random       import randint, random, choice
 from zoneinfo     import ZoneInfo
 from curl_cffi    import requests
@@ -29,6 +30,7 @@ class ChatGPT:
         self.session.headers = Headers.DEFAULT
         self.data: dict = {}
         self.flagged: bool = False
+        self.explicit_device_id: Optional[str] = (cookies or {}).get("oai-did")
         
         if proxy:
             
@@ -311,6 +313,7 @@ class ChatGPT:
             self.session.cookies.update(cookies)
         
         time_start: float = time()
+        self._seed_device_id()
         self._fetch_cookies()
         self._get_tokens()
         
@@ -432,6 +435,21 @@ class ChatGPT:
         
         return text
         
+    def _seed_device_id(self) -> None:
+        """
+        Sets the stored oai-did in the cookie jar before the first page load.
+        
+        Applying it up front means the initial GET / already sends the known
+        device id as a cookie, so the session reads as an existing device
+        instead of a brand-new one.
+        """
+        ip: Optional[str] = self.ip_info[0] if self.ip_info else None
+        device_id: Optional[str] = self.explicit_device_id or DeviceIDs.get(ip)
+        
+        if device_id:
+            self.session.cookies.delete("oai-did")
+            self.session.cookies.set("oai-did", device_id, domain=".chatgpt.com", path="/")
+    
     def _fetch_cookies(self) -> None:
         
         time_start: float = time()
@@ -440,7 +458,7 @@ class ChatGPT:
         Log.Success(f"ChatGPT cookies fetched in {round((time() - time_start) * 1000)}ms")
 
         self.data["prod"] = load_site.text.split('data-build="')[1].split('"')[0]
-        self.data["device-id"] = self.session.cookies.get("oai-did")
+        self._resolve_device_id()
         
         self.start_time: int = int(time() * 1000)
         self.sid: str = str(uuid4())
@@ -465,6 +483,43 @@ class ChatGPT:
             20,
             self.start_time
         ]
+    
+    def _resolve_device_id(self) -> None:
+        """
+        Finalizes the oai-did used by this session and remembers it per IP.
+        
+        By now the cookie jar holds either the explicit/stored id (seeded
+        before the page load) or the id the server just assigned. That value
+        becomes the device id, and it is persisted so a respawned worker on
+        the same IP looks like the same device.
+        
+        The server may set the cookie on a bare domain while the seeded one
+        sits on the leading-dot domain, so every oai-did cookie is collapsed
+        into a single canonical one to avoid sending duplicates.
+        """
+        ip: Optional[str] = self.ip_info[0] if self.ip_info else None
+        device_id: Optional[str] = self.explicit_device_id or DeviceIDs.get(ip) or self._read_device_cookie()
+        
+        self.data["device-id"] = device_id
+        
+        if device_id:
+            self.session.cookies.delete("oai-did")
+            self.session.cookies.set("oai-did", device_id, domain=".chatgpt.com", path="/")
+            DeviceIDs.save(ip, device_id)
+    
+    def _read_device_cookie(self) -> Optional[str]:
+        """
+        Returns the assigned oai-did without raising when several domains have it.
+        
+        @return: The last oai-did value in the jar, or None when absent.
+        """
+        values: list = [
+            cookie.value
+            for cookie in self.session.cookies.jar
+            if cookie.name == "oai-did" and cookie.value
+        ]
+        
+        return values[-1] if values else None
     
     def _get_tokens(self, process_time: int=randint(1400, 2000)) -> None:
         
