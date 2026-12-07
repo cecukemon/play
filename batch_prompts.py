@@ -1,7 +1,7 @@
 import json
 import os
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from random import randint, uniform
+from random import uniform
 from time import sleep
 from typing import Optional
 
@@ -17,7 +17,7 @@ JITTER_SECONDS: float = 5.0  # max random delay before a call starts
 WEBSHARE_API_KEY: Optional[str] = os.getenv("WEBSHARE_API_KEY")
 WEBSHARE_PROXY_LIST_URL: str = "https://proxy.webshare.io/api/v2/proxy/list/?mode=backbone&page_size=100"
 WEBSHARE_COUNTRY_CODE: Optional[str] = None  # e.g. "us", "de" (residential geo targeting)
-WEBSHARE_SESSION_ID: Optional[str] = None  # numeric sticky session; auto-generated if None
+WEBSHARE_SESSION_ID: Optional[str] = None  # extra session id; API usernames are already sticky
 MAX_PROXY_ATTEMPTS: int = 30  # how many proxies to try before giving up
 
 
@@ -47,26 +47,20 @@ def load_prompts(filename: str) -> list:
 
 def build_username(username: str) -> str:
     """
-    Builds the residential backbone username targeting a sticky session.
+    Returns the residential backbone username.
     
-    Format: {username}[-{country}]-{session_id}
+    Webshare already returns usernames that encode country and a sticky
+    session (e.g. "bveimwqv-GB-1" is base "bveimwqv", country GB, session 1),
+    so the username is used as-is. Appending another session id would make it
+    invalid. If WEBSHARE_SESSION_ID is set explicitly, it is appended.
     
-    A session id is always appended so the same session keeps routing to the
-    same exit IP for its duration. If WEBSHARE_SESSION_ID is not set, a random
-    numeric one is generated.
-    
-    @param username: Base username from the Webshare API.
-    @return:         Username including country and sticky session id.
+    @param username: Username from the Webshare API.
+    @return:         Username to authenticate with.
     """
-    parts: list = [username]
+    if WEBSHARE_SESSION_ID:
+        return f"{username}-{WEBSHARE_SESSION_ID}"
     
-    if WEBSHARE_COUNTRY_CODE:
-        parts.append(WEBSHARE_COUNTRY_CODE.lower())
-    
-    session_id: str = str(WEBSHARE_SESSION_ID) if WEBSHARE_SESSION_ID else str(randint(1, 99999999))
-    parts.append(session_id)
-    
-    return "-".join(parts)
+    return username
 
 
 def load_proxies() -> list:
@@ -102,7 +96,10 @@ def load_proxies() -> list:
         Log.Error(f"No proxies in response: {str(data)[:500]}")
         return []
     
-    Log.Info(f"First result keys/values: {results[0] if len(results) <= 3 else (list(results[0].keys()), results[0])}")
+    if WEBSHARE_COUNTRY_CODE:
+        country: str = WEBSHARE_COUNTRY_CODE.upper()
+        results = [item for item in results if item.get("country_code") == country]
+        Log.Info(f"Filtered to country {country}: {len(results)} proxies")
     
     proxies: list = []
     
