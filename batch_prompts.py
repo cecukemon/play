@@ -95,18 +95,27 @@ def load_proxies() -> list:
         Log.Error(f"Could not fetch the Webshare proxy list: {e}")
         return []
     
+    results: list = data.get("results", [])
+    Log.Info(f"Webshare API returned count={data.get('count')}, results={len(results)}")
+    
+    if not results:
+        Log.Error(f"No proxies in response: {str(data)[:500]}")
+        return []
+    
+    Log.Info(f"First result keys/values: {results[0] if len(results) <= 3 else (list(results[0].keys()), results[0])}")
+    
     proxies: list = []
     
-    for item in data.get("results", []):
+    for item in results:
         if not item.get("valid", True):
             continue
         
-        proxy_address: str = item.get("proxy_address")
+        proxy_address: str = item.get("proxy_address") or "p.webshare.io"
         port: int = item.get("port")
         username: str = item.get("username")
         password: str = item.get("password")
         
-        if not proxy_address or not port:
+        if not port:
             continue
         
         if username and password:
