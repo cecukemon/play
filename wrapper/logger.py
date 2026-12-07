@@ -1,7 +1,7 @@
 from typing      import Optional
 from datetime    import datetime
 from colorama    import Fore
-from threading   import Lock
+from threading   import Lock, current_thread
 from time        import time
 
 
@@ -19,20 +19,23 @@ class Log:
     lock = Lock()
     
     @staticmethod
-    def _log(level, prefix, message) -> Optional[None]:
+    def _log(level, prefix, message, thread: Optional[str] = None) -> Optional[None]:
         """
         Private log function to build the payload to print.
         
         :param level: Just not used, only a filler
         :param prefix: Prefix to indicate if its Success, Error or Info
         :param message: Message to Log
+        :param thread: Optional thread name to show in the line
         """
         
         timestamp: Optional[int] = datetime.fromtimestamp(time()).strftime("%H:%M:%S.%f")[:-3]
         
+        thread_label: str = f"{Fore.LIGHTBLUE_EX}[{thread}]{Fore.RESET} " if thread else ""
+        
         log_message = (
             f"{Fore.LIGHTBLACK_EX}[{Fore.MAGENTA}{timestamp}{Fore.RESET}{Fore.LIGHTBLACK_EX}]{Fore.RESET} "
-            f"{prefix} {message}"
+            f"{thread_label}{prefix} {message}"
         )
         
         with Log.lock:
@@ -41,20 +44,20 @@ class Log:
     @staticmethod
     def Success(message, prefix="[+]", color=colours['SUCCESS']) -> Optional[None]:
         """
-        Logging a Success message.
+        Logging a Success message, including the name of the logging thread.
         """
-        Log._log("SUCCESS", f"{color}{prefix}{Fore.RESET}", message)
+        Log._log("SUCCESS", f"{color}{prefix}{Fore.RESET}", message, thread=current_thread().name)
 
     @staticmethod
     def Error(message, prefix="[!]", color=colours['ERROR']) -> Optional[None]:
         """
-        Logging an Error Message.
+        Logging an Error Message, including the name of the logging thread.
         """
-        Log._log("ERROR", f"{color}{prefix}{Fore.RESET}", message)
+        Log._log("ERROR", f"{color}{prefix}{Fore.RESET}", message, thread=current_thread().name)
 
     @staticmethod
     def Info(message, prefix="[!]", color=colours['INFO']) -> Optional[None]:
         """
-        Logging an Info Message.
+        Logging an Info Message, including the name of the logging thread.
         """
-        Log._log("INFO", f"{color}{prefix}{Fore.RESET}", message)
+        Log._log("INFO", f"{color}{prefix}{Fore.RESET}", message, thread=current_thread().name)
