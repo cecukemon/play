@@ -126,31 +126,36 @@ def load_proxies() -> list:
     return proxies
 
 
-def find_working_proxy() -> tuple[Optional[str], Optional[list]]:
+def test_proxy(proxy: str) -> Optional[list]:
     """
-    Tries proxies from the Webshare list until one works.
+    Checks whether a proxy works by doing the IP info lookup through it.
+    
+    @param proxy: Proxy URL to test.
+    @return:      IP info if the proxy works, otherwise None.
+    """
+    session = requests.Session(impersonate="chrome133a")
+    session.headers = Headers.DEFAULT
+    session.proxies = {"all": proxy}
+    
+    return IP_Info.fetch_info(session, fallback=False)
+
+
+def find_working_proxy(candidates: list) -> tuple[Optional[str], Optional[list]]:
+    """
+    Tries the given proxy candidates until one works.
     
     A proxy counts as working when the IP info lookup through it succeeds.
     The ip_info fetched during the test is returned so it isn't fetched again.
     
-    @return: (proxy, ip_info), or (None, None) if none worked.
+    @param candidates: Proxy URLs to try, in order.
+    @return:           (proxy, ip_info), or (None, None) if none worked.
     """
-    proxies: list = load_proxies()
+    attempts: int = min(MAX_PROXY_ATTEMPTS, len(candidates))
     
-    if not proxies:
-        return None, None
-    
-    attempts: int = min(MAX_PROXY_ATTEMPTS, len(proxies))
-    Log.Info(f"Trying up to {attempts} Webshare proxies")
-    
-    for index, proxy in enumerate(proxies[:attempts], start=1):
+    for index, proxy in enumerate(candidates[:attempts], start=1):
         Log.Info(f"[{index}/{attempts}] Trying {proxy}")
         
-        session = requests.Session(impersonate="chrome133a")
-        session.headers = Headers.DEFAULT
-        session.proxies = {"all": proxy}
-        
-        ip_info: Optional[list] = IP_Info.fetch_info(session, fallback=False)
+        ip_info: Optional[list] = test_proxy(proxy)
         
         if ip_info is not None:
             Log.Success(f"Working proxy found: {proxy} -> {ip_info}")
@@ -159,24 +164,32 @@ def find_working_proxy() -> tuple[Optional[str], Optional[list]]:
     return None, None
 
 
-def run_worker(worker_id: int, prompts: list, proxy: str, ip_info: list) -> list:
+def run_worker(worker_id: int, prompts: list, candidates: list) -> list:
     """
-    Worker thread: keeps one ChatGPT session (own cookies, tokens, challenges)
-    and asks it all of the given prompts sequentially.
+    Worker thread: picks its own working proxy, then keeps one ChatGPT session
+    (own cookies, tokens, challenges) and asks it all of the given prompts
+    sequentially.
     
     If the session gets flagged ("Unusual activity"), the worker stops
     immediately and reports the prompts it never got to.
     
-    @param worker_id: Index of the worker, only used for logging.
-    @param prompts:   Prompts assigned to this worker.
-    @param proxy:     Working proxy shared by all workers.
-    @param ip_info:   Pre-fetched IP info shared by all workers.
-    @return:          List of (prompt, answer, skipped) results.
+    @param worker_id:  Index of the worker, only used for logging.
+    @param prompts:    Prompts assigned to this worker.
+    @param candidates: Proxy URLs to try; this worker picks its own from them.
+    @return:           List of (prompt, answer, skipped) results.
     """
     sleep(uniform(0, JITTER_SECONDS))
     
     results: list = []
     chatgpt: Optional[ChatGPT] = None
+    
+    proxy, ip_info = find_working_proxy(candidates)
+    
+    if proxy is None or ip_info is None:
+        Log.Error(f"Worker {worker_id}: no working proxy from {len(candidates)} candidate(s), skipping {len(prompts)} prompt(s)")
+        return [(prompt, None, True) for prompt in prompts]
+    
+    Log.Info(f"Worker {worker_id}: using own proxy {proxy}")
     
     for index, prompt in enumerate(prompts):
         try:
@@ -207,11 +220,15 @@ def main() -> None:
     prompts = load_prompts(JSONL_FILE)
     Log.Info(f"Loaded {len(prompts)} prompts, running {PARALLEL_CALLS} workers in parallel")
     
-    proxy, ip_info = find_working_proxy()
+    proxies: list = load_proxies()
     
-    if proxy is None or ip_info is None:
-        Log.Error("Could not find a working proxy, aborting")
+    if not proxies:
+        Log.Error("Could not load any Webshare proxies, aborting")
         exit(1)
+    
+    # Give each worker its own slice of the proxy list to pick from, so each
+    # worker ends up on a different proxy.
+    proxy_slices: list = [proxies[i::PARALLEL_CALLS] for i in range(PARALLEL_CALLS)]
     
     # Split the prompts into one contiguous chunk per worker, so each worker
     # reuses its own ChatGPT session for its whole chunk.
@@ -223,8 +240,8 @@ def main() -> None:
          ThreadPoolExecutor(max_workers=PARALLEL_CALLS) as executor:
         
         futures = {
-            executor.submit(run_worker, worker_id, chunk, proxy, ip_info): worker_id
-            for worker_id, chunk in enumerate(chunks)
+            executor.submit(run_worker, worker_id, chunks[worker_id], proxy_slices[worker_id]): worker_id
+            for worker_id in range(PARALLEL_CALLS)
         }
         
         for future in as_completed(futures):
