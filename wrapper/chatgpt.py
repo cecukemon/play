@@ -318,7 +318,8 @@ class ChatGPT:
         self._get_tokens()
         
         self.data["proof_token"] = Challenges.solve_pow(self.data["proofofwork"]["seed"], self.data["proofofwork"]["difficulty"], self.data["config"])
-        self.data["turnstile_token"] = VM.get_turnstile(self.data["bytecode"], self.data["vm_token"], str(self.ip_info[:-1]))
+        # Warm the turnstile cache while priming; every request refreshes it again.
+        self._refresh_turnstile()
         
         Log.Success(f"Session primed in {round((time() - time_start) * 1000)}ms (cookies, sentinel tokens, proof of work, turnstile)")
     
@@ -521,6 +522,18 @@ class ChatGPT:
         
         return values[-1] if values else None
     
+    def _refresh_turnstile(self) -> None:
+        """
+        Builds a new turnstile token for the next request.
+        
+        Turnstile tokens are single-use, so a fresh one is generated before
+        every conversation request. Only the payload's random values differ
+        between calls; the bytecode decompile/key parsing is cached in VM.
+        """
+        time_start: float = time()
+        self.data["turnstile_token"] = VM.get_turnstile(self.data["bytecode"], self.data["vm_token"], str(self.ip_info[:-1]))
+        Log.Success(f"Turnstile token refreshed in {round((time() - time_start) * 1000)}ms")
+    
     def _get_tokens(self, process_time: int=randint(1400, 2000)) -> None:
         
         self.session.headers = Headers.REQUIREMENTS
@@ -630,6 +643,7 @@ class ChatGPT:
     def start_conversation(self, message: str) -> None:
         
         conduit_token: str = self.get_conduit()
+        self._refresh_turnstile()
         
         time_1: int = randint(6000, 9000)
 
@@ -758,6 +772,7 @@ class ChatGPT:
         
         conduit_token: str = self.get_conduit()
         self.upload_image(image)
+        self._refresh_turnstile()
         
         time_1: int = randint(6000, 9000)
 
@@ -854,6 +869,7 @@ class ChatGPT:
             self.start_conversation(message)
         
         conduit_token: str = self.get_conduit(next=True)
+        self._refresh_turnstile()
         
         self.index += 3000
         
